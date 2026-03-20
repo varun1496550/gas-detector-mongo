@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gas Leak Detector – Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg:       #0d1117;
+      --surface:  #161b22;
+      --surface2: #21262d;
+      --border:   #30363d;
+      --text:     #e6edf3;
+      --muted:    #8b949e;
+      --teal:     #1fb8ac;
+      --amber:    #f0883e;
+      --red:      #f85149;
+      --red-dim:  #7d1d1d;
+      --green:    #3fb950;
+      --green-dim:#1a4d22;
+      --blue:     #58a6ff;
+      --radius:   10px;
+    }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; padding: 24px; }
+
+    header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; flex-wrap: wrap; gap: 12px; }
+    header h1 { font-size: 1.4rem; font-weight: 600; display: flex; align-items: center; gap: 10px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); animation: pulse 2s ease-in-out infinite; }
+    .dot.offline { background: var(--muted); box-shadow: none; animation: none; }
+    @keyframes pulse { 0%,100%{opacity:1}50%{opacity:.45} }
+    #status-badge { font-size: .78rem; padding: 4px 12px; border-radius: 20px; background: var(--green-dim); color: var(--green); border: 1px solid var(--green); }
+    #status-badge.offline { background: var(--surface2); color: var(--muted); border-color: var(--border); }
+
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; margin-bottom: 20px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; }
+    .card .label { font-size: .75rem; color: var(--muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: .05em; }
+    .card .value { font-size: 2.2rem; font-weight: 700; line-height: 1; }
+    .card .sub   { font-size: .75rem; color: var(--muted); margin-top: 4px; }
+
+    .gas-safe   { color: var(--green); }
+    .gas-warn   { color: var(--amber); }
+    .gas-danger { color: var(--red);   }
+
+    #alert-banner { display: none; align-items: center; gap: 12px; background: rgba(248,81,73,.12); border: 1px solid var(--red); border-radius: var(--radius); padding: 14px 18px; margin-bottom: 20px; font-size: .9rem; color: var(--red); }
+    #alert-banner.active { display: flex; }
+
+    .chart-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; margin-bottom: 20px; }
+    .chart-card h2 { font-size: .9rem; color: var(--muted); margin-bottom: 16px; font-weight: 500; }
+    .chart-card canvas { max-height: 260px; }
+
+    .controls { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; align-items: center; }
+    .btn { padding: 9px 18px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); font-size: .85rem; cursor: pointer; transition: background .15s, border-color .15s; }
+    .btn:hover  { background: #2d333b; border-color: var(--muted); }
+    .btn.danger { border-color: var(--red);   color: var(--red);   }
+    .btn.danger:hover  { background: var(--red-dim); }
+    .btn.success{ border-color: var(--green); color: var(--green); }
+    .btn.success:hover { background: var(--green-dim); }
+    .thresh-row { display: flex; align-items: center; gap: 8px; }
+    .thresh-row label { font-size: .82rem; color: var(--muted); }
+    .thresh-row input { width: 90px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); font-size: .85rem; }
+
+    .log-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; margin-bottom: 20px; }
+    .log-card h2 { font-size: .9rem; color: var(--muted); padding: 16px 20px 12px; font-weight: 500; border-bottom: 1px solid var(--border); }
+    .log-table { width: 100%; border-collapse: collapse; font-size: .82rem; }
+    .log-table th { text-align: left; padding: 10px 20px; color: var(--muted); font-weight: 500; background: var(--surface2); border-bottom: 1px solid var(--border); }
+    .log-table td { padding: 10px 20px; border-bottom: 1px solid var(--border); }
+    .log-table tr:last-child td { border-bottom: none; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: .72rem; }
+    .badge.alert  { background: var(--red-dim);   color: var(--red);   }
+    .badge.normal { background: var(--green-dim); color: var(--green); }
+    #log-empty { padding: 20px; color: var(--muted); font-size: .85rem; text-align: center; }
+
+    .db-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; font-size: .82rem; }
+    .db-card h2 { font-size: .9rem; color: var(--muted); margin-bottom: 12px; font-weight: 500; }
+    .db-card .kv { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--border); }
+    .db-card .kv:last-child { border-bottom: none; }
+    .db-card .kv .k { color: var(--muted); }
+    .db-card .kv .v { color: var(--text); }
+
+    @media(max-width:600px){ body{padding:14px} .card .value{font-size:1.7rem} }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1><span class="dot offline" id="conn-dot"></span> Gas Leak Detector</h1>
+  <span id="status-badge" class="offline">Connecting…</span>
+</header>
+
+<div id="alert-banner">
+  <span style="font-size:1.4rem">⚠</span>
+  <span id="alert-msg">Gas level critical!</span>
+  <span style="flex:1"></span>
+  <button class="btn danger" onclick="dismissAlert()">Dismiss</button>
+</div>
+
+<div class="grid">
+  <div class="card">
+    <div class="label">Current gas level</div>
+    <div class="value gas-safe" id="current-val">—</div>
+    <div class="sub" id="current-sub">Waiting for data…</div>
+  </div>
+  <div class="card">
+    <div class="label">Alert threshold</div>
+    <div class="value" id="threshold-val" style="color:var(--amber)">—</div>
+    <div class="sub">Raw ADC (0–4095)</div>
+  </div>
+  <div class="card">
+    <div class="label">Total readings</div>
+    <div class="value" id="reading-count" style="color:var(--blue)">0</div>
+    <div class="sub">Stored in MongoDB</div>
+  </div>
+  <div class="card">
+    <div class="label">Alerts triggered</div>
+    <div class="value" id="alert-count" style="color:var(--red)">0</div>
+    <div class="sub">In this session</div>
+  </div>
+</div>
+
+<div class="controls">
+  <button class="btn danger"  onclick="setBuzzer(true)">Activate Buzzer</button>
+  <button class="btn success" onclick="setBuzzer(false)">Silence Buzzer</button>
+  <div class="thresh-row">
+    <label for="thresh-input">Threshold:</label>
+    <input type="number" id="thresh-input" min="0" max="4095" placeholder="400" />
+    <button class="btn" onclick="updateThreshold()">Update</button>
+  </div>
+</div>
+
+<div class="chart-card">
+  <h2>Live gas readings (last 60)</h2>
+  <canvas id="live-chart"></canvas>
+</div>
+
+<div class="chart-card">
+  <h2>Historical readings (from MongoDB)</h2>
+  <canvas id="history-chart"></canvas>
+</div>
+
+<div class="log-card">
+  <h2>Readings log</h2>
+  <div id="log-empty">No readings yet.</div>
+  <table class="log-table" id="log-table" style="display:none">
+    <thead><tr><th>Time</th><th>Location</th><th>Gas value</th><th>Status</th></tr></thead>
+    <tbody id="log-body"></tbody>
+  </table>
+</div>
+
+<div class="db-card">
+  <h2>MongoDB info</h2>
+  <div class="kv"><span class="k">Database</span><span class="v">gasdetector</span></div>
+  <div class="kv"><span class="k">Collection</span><span class="v">readings</span></div>
+  <div class="kv"><span class="k">Total stored</span><span class="v" id="db-total">—</span></div>
+  <div class="kv"><span class="k">Total alerts</span><span class="v" id="db-alerts">—</span></div>
+  <div class="kv"><span class="k">Server</span><span class="v" id="db-server">—</span></div>
+</div>
+
+<script>
+  const SERVER_URL = "http://localhost:3000"; // ← change to your server IP/domain
+
+  let currentThreshold = 400;
+  let sessionAlerts    = 0;
+  let sessionReadings  = 0;
+
+  // ── Charts ──────────────────────────────────────────────────────────────
+  const liveLabels = [], liveData = [];
+  const liveChart = new Chart(document.getElementById("live-chart").getContext("2d"), {
+    type: "line",
+    data: {
+      labels: liveLabels,
+      datasets: [{ label: "Gas", data: liveData, borderColor: "#1fb8ac", backgroundColor: "rgba(31,184,172,.08)", borderWidth: 2, pointRadius: 2, tension: 0.3, fill: true }]
+    },
+    options: {
+      responsive: true, animation: { duration: 150 },
+      scales: {
+        x: { ticks: { color: "#8b949e", maxTicksLimit: 8 }, grid: { color: "#21262d" } },
+        y: { ticks: { color: "#8b949e" }, grid: { color: "#21262d" }, min: 0, max: 4095 }
+      },
+      plugins: { legend: { display: false } }
+    }
+  });
+
+  const histChart = new Chart(document.getElementById("history-chart").getContext("2d"), {
+    type: "bar",
+    data: { labels: [], datasets: [{ label: "Gas", data: [], backgroundColor: [], borderRadius: 4 }] },
+    options: {
+      responsive: true,
+      scales: {
+        x: { ticks: { color: "#8b949e", maxTicksLimit: 12 }, grid: { color: "#21262d" } },
+        y: { ticks: { color: "#8b949e" }, grid: { color: "#21262d" }, min: 0, max: 4095 }
+      },
+      plugins: { legend: { display: false } }
+    }
+  });
+
+  // ── Helpers ──────────────────────────────────────────────────────────────
+  const fmtTime  = ms => new Date(ms).toLocaleTimeString();
+  const gasColor = v  => v >= currentThreshold ? "#f85149" : v >= currentThreshold * 0.75 ? "#f0883e" : "#1fb8ac";
+  const gasClass = v  => v >= currentThreshold ? "value gas-danger" : v >= currentThreshold * 0.75 ? "value gas-warn" : "value gas-safe";
+
+  function handleReading(r) {
+    sessionReadings++;
+    document.getElementById("current-val").className   = gasClass(r.gasValue);
+    document.getElementById("current-val").textContent  = r.gasValue;
+    document.getElementById("current-sub").textContent  = `${r.location} · ${fmtTime(r.timestamp)}`;
+    document.getElementById("reading-count").textContent = sessionReadings;
+
+    if (r.isAlert) {
+      sessionAlerts++;
+      document.getElementById("alert-count").textContent = sessionAlerts;
+      document.getElementById("alert-banner").classList.add("active");
+      document.getElementById("alert-msg").textContent =
+        `Gas level ${r.gasValue} exceeds threshold ${currentThreshold} at ${r.location}`;
+    }
+
+    // Live chart
+    if (liveLabels.length >= 60) { liveLabels.shift(); liveData.shift(); }
+    liveLabels.push(fmtTime(r.timestamp));
+    liveData.push(r.gasValue);
+    liveChart.data.datasets[0].borderColor = gasColor(r.gasValue);
+    liveChart.update();
+
+    // Log table
+    document.getElementById("log-empty").style.display = "none";
+    document.getElementById("log-table").style.display = "table";
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td>${fmtTime(r.timestamp)}</td>
+      <td>${r.location}</td>
+      <td style="color:${gasColor(r.gasValue)};font-weight:600">${r.gasValue}</td>
+      <td><span class="badge ${r.isAlert ? "alert" : "normal"}">${r.isAlert ? "ALERT" : "Normal"}</span></td>`;
+    const tbody = document.getElementById("log-body");
+    tbody.prepend(tr);
+    while (tbody.children.length > 100) tbody.removeChild(tbody.lastChild);
+  }
+
+  function loadHistory(readings) {
+    histChart.data.labels                        = readings.map(r => fmtTime(r.timestamp));
+    histChart.data.datasets[0].data              = readings.map(r => r.gasValue);
+    histChart.data.datasets[0].backgroundColor   = readings.map(r => gasColor(r.gasValue));
+    histChart.update();
+  }
+
+  // ── Controls ─────────────────────────────────────────────────────────────
+  function dismissAlert() { document.getElementById("alert-banner").classList.remove("active"); }
+
+  async function setBuzzer(active) {
+    await fetch(`${SERVER_URL}/api/buzzer`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ active }),
+    });
+  }
+
+  async function updateThreshold() {
+    const val = Number(document.getElementById("thresh-input").value);
+    if (!val || val < 1 || val > 4095) { alert("Enter 1–4095"); return; }
+    const res  = await fetch(`${SERVER_URL}/api/threshold`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ threshold: val }),
+    });
+    const data = await res.json();
+    if (data.success) {
+      currentThreshold = val;
+      document.getElementById("threshold-val").textContent = val;
+    }
+  }
+
+  async function loadStats() {
+    try {
+      const res  = await fetch(`${SERVER_URL}/api/stats`);
+      const data = await res.json();
+      document.getElementById("db-total").textContent  = data.total ?? "—";
+      document.getElementById("db-alerts").textContent = data.totalAlerts ?? "—";
+      document.getElementById("db-server").textContent = SERVER_URL;
+    } catch (_) {}
+  }
+
+  // ── Socket.IO ────────────────────────────────────────────────────────────
+  const socket = io(SERVER_URL, { transports: ["websocket"] });
+
+  socket.on("connect", () => {
+    document.getElementById("conn-dot").classList.remove("offline");
+    document.getElementById("status-badge").textContent = "Live";
+    document.getElementById("status-badge").classList.remove("offline");
+    loadStats();
+  });
+
+  socket.on("disconnect", () => {
+    document.getElementById("conn-dot").classList.add("offline");
+    document.getElementById("status-badge").textContent = "Disconnected";
+    document.getElementById("status-badge").classList.add("offline");
+  });
+
+  // On first connect: server sends full history + current settings
+  socket.on("init", ({ readings, threshold, buzzerActive }) => {
+    currentThreshold = threshold;
+    document.getElementById("threshold-val").textContent = threshold;
+    readings.forEach(r => handleReading(r));
+    loadHistory(readings);
+  });
+
+  socket.on("newReading",      r  => { handleReading(r); loadStats(); });
+  socket.on("buzzerControl",   ({ active }) => console.log("Buzzer:", active));
+  socket.on("thresholdUpdated",({ threshold }) => {
+    currentThreshold = threshold;
+    document.getElementById("threshold-val").textContent = threshold;
+  });
+</script>
+</body>
+</html>
